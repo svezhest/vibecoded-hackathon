@@ -2,16 +2,20 @@ import math
 from database import Database
 import json
 from typing import List, Dict, Any, Tuple
+from sklearn.neighbors import NearestNeighbors
+import numpy as np
 
 class PropertyMatcher:
     def __init__(self):
         self.db = Database()
         self.db.init_db()  # Ensure database and table are created
         self.properties = []  # Store properties for KNN
-        self._load_properties()  # Load existing properties
+        self.feature_vectors = []  # Store feature vectors
+        self.nn_model = NearestNeighbors(n_neighbors=10, metric='euclidean')  # KNN model
+        self._load_properties()  # Load and fit model
 
     def _load_properties(self):
-        """Load all properties from database into memory"""
+        """Load all properties from database into memory and fit KNN model"""
         connection = self.db.get_connection()
         cursor = connection.cursor()
         cursor.row_factory = lambda cursor, row: {
@@ -20,6 +24,13 @@ class PropertyMatcher:
         
         cursor.execute("SELECT * FROM properties")
         self.properties = cursor.fetchall()
+        
+        # Extract feature vectors
+        self.feature_vectors = [self._extract_features(prop) for prop in self.properties]
+        
+        # Fit KNN model if we have data
+        if self.feature_vectors:
+            self.nn_model.fit(self.feature_vectors)
         
         cursor.close()
         connection.close()
@@ -111,17 +122,22 @@ class PropertyMatcher:
         return features
     
     def _find_k_nearest(self, query_features: List[float], k: int) -> List[Tuple[float, Dict[str, Any]]]:
-        """Find k nearest neighbors using Euclidean distance"""
-        # Calculate distances to all properties
-        distances = []
-        for prop in self.properties:
-            prop_features = self._extract_features(prop)
-            distance = self._euclidean_distance(query_features, prop_features)
-            distances.append((distance, prop))
+        """Find k nearest neighbors using scikit-learn KNN"""
+        if not self.feature_vectors:
+            return []
+            
+        # Reshape query for sklearn (1 sample, n_features)
+        query_array = np.array(query_features).reshape(1, -1)
         
-        # Sort by distance and return k nearest
-        distances.sort(key=lambda x: x[0])
-        return distances[:k]
+        # Find k nearest neighbors
+        distances, indices = self.nn_model.kneighbors(query_array, n_neighbors=k)
+        
+        # Convert to list of (distance, property) tuples
+        results = []
+        for dist, idx in zip(distances[0], indices[0]):
+            results.append((float(dist), self.properties[idx]))
+            
+        return results
     
     def add_property(self, property_data):
         """Add property to database and update in-memory list"""
@@ -185,45 +201,64 @@ class PropertyMatcher:
 
     def find_matches(self, requirements, k=10):
         """
-        Find k best matches using hybrid approach with KNN:
-        - Hard filters: budget, district, rooms
-        - KNN for ranking based on feature similarity
+        Find k best matches using AI-powered KNN from scikit-learn:
+        - Use trained KNN model to find most similar properties globally
+        - Apply hard filters to refine results
+        - Fall back to soft filters if needed
         """
-        # First apply hard filters
-        candidates = self._apply_hard_filters(requirements)
-
-        if len(candidates) < k:
-            candidates = self._apply_soft_filters(requirements)
-
-        # Use KNN to rank candidates
-        if candidates:
-            # Get the feature vector for the requirements
-            req_features = self._extract_requirements_features(requirements)
+        # Extract user requirements
+        req_features = self._extract_requirements_features(requirements)
+        
+        # Step 1: Use KNN model to find globally similar properties
+        knn_results = self._find_k_nearest(req_features, k * 2)  # Get more candidates
+        candidates = [prop for dist, prop in knn_results]
+        
+        # Step 2: Apply hard filters to KNN results
+        filtered = []
+        min_price = requirements["min_price"]
+        max_price = requirements["max_price"]
+        districts = requirements["districts"]
+        rooms = requirements["rooms"]
+        
+        for prop in candidates:
+            price_ok = min_price <= prop["price"] <= (max_price if max_price != float('inf') else 999999999)
+            district_ok = prop["district"] in districts
+            rooms_ok = prop["rooms"] == rooms
             
-            # Find k nearest neighbors among candidates
+            if price_ok and district_ok and rooms_ok:
+                filtered.append(prop)
+        
+        # If KNN + hard filter gives enough results, use them
+        if len(filtered) >= k:
+            candidates = filtered[:k]
+        else:
+            # Fall back: use soft filters and re-rank by similarity
+            candidates = self._apply_soft_filters(requirements)
+            if not candidates:
+                return []
+            
+            # Re-rank by similarity (same metric as KNN)
+            req_features = self._extract_requirements_features(requirements)
             candidate_distances = []
             for candidate in candidates:
                 candidate_features = self._extract_features(candidate)
-                distance = self._euclidean_distance(req_features, candidate_features)
+                distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(req_features, candidate_features)))
                 candidate_distances.append((distance, candidate))
             
-            # Sort by distance (closest first) and convert to match format
             candidate_distances.sort(key=lambda x: x[0])
-            ranked = []
-            
-            for distance, candidate in candidate_distances[:k]:
-                score = self._calculate_similarity_score(candidate, requirements)
-                ranked.append({
-                    "property": candidate,
-                    "score": score,
-                    "match_details": self._get_match_details(candidate, requirements),
-                })
-            
-            return ranked
+            candidates = [prop for dist, prop in candidate_distances[:k]]
         
-        # Fall back to original ranking if no candidates
-        ranked = self._rank_candidates(candidates, requirements)
-        return ranked[:k]
+        # Final ranking with scores
+        ranked = []
+        for candidate in candidates:
+            score = self._calculate_similarity_score(candidate, requirements)
+            ranked.append({
+                "property": candidate,
+                "score": score,
+                "match_details": self._get_match_details(candidate, requirements),
+            })
+        
+        return ranked
 
     def _apply_hard_filters(self, requirements):
         """Apply must-have criteria"""
@@ -236,8 +271,6 @@ class PropertyMatcher:
 
         # Handle infinite max_price
         max_price = requirements["max_price"]
-        if max_price == float('inf'):
-            max_price = 999999999  # Use a large number instead of inf
 
         placeholders = ",".join(["?"] * len(requirements["districts"]))
         query = f"""

@@ -54,3 +54,30 @@ hackathon/
 ├── real_estate.db        # (Generated) SQLite database
 └── README.md             # This file
 ```
+
+## 🤖 AI-Powered Matching (Real ML, Not Just Filtering)
+
+This system uses **real machine learning** — not just rules — to deliver intelligent property recommendations. The core matcher is powered by a trained `k-Nearest Neighbors (KNN)` model from `scikit-learn`.
+
+### 🔧 How It Works
+1. **Feature Encoding**: Every property and user requirement is converted into a numerical feature vector:
+   - Price, rooms, area
+   - Floor ratio, amenities (balcony, parking, elevator)
+   - Property type and renovation level
+   - Geographic coordinates
+
+2. **Model Training**: On startup, the system trains a `NearestNeighbors` model on all available properties.
+
+3. **AI-First Matching**:
+   - **Step 1**: Find the most similar properties using the **trained KNN model** (`kneighbors`)
+   - **Step 2**: Apply hard filters (price, district, rooms) to refine results
+   - **Step 3**: Return the top matches, ranked by ML-driven similarity
+
+4. **Fallback Logic**: If not enough KNN matches pass filters, the system uses relaxed criteria and re-ranks using the same distance metric.
+
+### 📦 ML Stack
+- `scikit-learn`: Industry-standard ML library
+- `numpy`: For efficient numerical computation
+- **Euclidean distance** in a 10+ dimensional space
+
+> This is **not just filtering** — it's **AI-driven personalization** using a real, trained machine learning model.

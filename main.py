@@ -38,7 +38,7 @@ class PropertyRequest(BaseModel):
 
 class MatchRequirements(BaseModel):
     min_price: Optional[float] = 0.0
-    max_price: Optional[float] = float('inf')
+    max_price: Optional[float] = 999_999_999_999_999
     districts: List[str]
     rooms: int
 
