@@ -65,62 +65,65 @@ class PropertyMatcher:
         return math.sqrt(sum(squared_diffs))
     
     def _extract_features(self, property_data: Dict[str, Any]) -> List[float]:
-        """Extract numerical features from property data for KNN"""
+        """Extract numerical features from property data for KNN with weighted features"""
         features = []
         
         # Debug: Print property data
         # print(f"Extracting features from: {property_data}")
         
-        # Price (normalized)
+        # Price (normalized) - highest weight
         price = property_data["price"]
         if price is None:
             price = 0.0
-        features.append(float(price))
+        # Scale price by a high weight factor
+        features.append(float(price) * 1000000.0)
         
-        # Rooms
+        # Property type (one-hot encoding: apartment=0, house=1, studio=2) - high weight
+        type_map = {"apartment": 0.0, "house": 1.0, "studio": 2.0}
+        prop_type = property_data.get("property_type", "apartment")
+        # Scale property type by a high weight factor
+        features.append(float(type_map.get(prop_type, 0.0)) * 10000.0)
+        
+        # Rooms - medium weight
         rooms = property_data["rooms"]
         if rooms is None:
             rooms = 0.0
-        # Ensure rooms is float
+        # Ensure rooms is float and scale by medium weight
         rooms = float(rooms)
-        features.append(rooms)
+        features.append(rooms * 1000.0)
         
-        # Area
+        # Area - lower weight
         area = property_data["area"]
         if area is None:
             area = 0.0
-        features.append(float(area))
+        # Scale area by lower weight
+        features.append(float(area) * 500.0)  # Increased weight for area to make it more important
         
-        # Floor and total floors ratio
+        # Floor and total floors ratio - low weight
         total_floors = property_data.get("total_floors")
         floor = property_data.get("floor")
         if total_floors and total_floors > 0 and floor is not None:
             ratio = floor / total_floors
-            features.append(float(ratio))
+            features.append(float(ratio) * 10.0)
         else:
-            features.append(0.5)  # Default middle floor
+            features.append(0.5 * 10.0)  # Default middle floor with low weight
             
-        # Binary features
-        features.append(1.0 if property_data.get("has_balcony", False) else 0.0)
-        features.append(1.0 if property_data.get("has_parking", False) else 0.0)
-        features.append(1.0 if property_data.get("has_elevator", False) else 0.0)
+        # Binary features - lowest weight
+        features.append((1.0 if property_data.get("has_balcony", False) else 0.0) * 1.0)
+        features.append((1.0 if property_data.get("has_parking", False) else 0.0) * 1.0)
+        features.append((1.0 if property_data.get("has_elevator", False) else 0.0) * 1.0)
         
-        # Property type (one-hot encoding: apartment=0, house=1, studio=2)
-        type_map = {"apartment": 0.0, "house": 1.0, "studio": 2.0}
-        prop_type = property_data.get("property_type", "apartment")
-        features.append(float(type_map.get(prop_type, 0.0)))
-        
-        # Renovation level (none=0, cosmetic=1, euro=2, designer=3)
+        # Renovation level (none=0, cosmetic=1, euro=2, designer=3) - lowest weight
         renovation_map = {"none": 0.0, "cosmetic": 1.0, "euro": 2.0, "designer": 3.0}
         renovation = property_data.get("renovation", "none")
-        features.append(float(renovation_map.get(renovation, 0.0)))
+        features.append(float(renovation_map.get(renovation, 0.0)) * 1.0)
         
-        # Geographic features
+        # Geographic features - lowest weight
         latitude = property_data.get("latitude")
         longitude = property_data.get("longitude")
         if latitude is not None and longitude is not None:
-            features.append(float(latitude))
-            features.append(float(longitude))
+            features.append(float(latitude) * 1.0)
+            features.append(float(longitude) * 1.0)
         else:
             features.append(0.0)  # Default value
             features.append(0.0)
@@ -135,59 +138,59 @@ class PropertyMatcher:
         return features
     
     def _extract_requirements_features(self, requirements: Dict[str, Any]) -> List[float]:
-        """Extract features from user requirements"""
+        """Extract features from user requirements with weighted features"""
         features = []
         
         # Debug: Print requirements
         # print(f"Extracting features from requirements: {requirements}")
         
-        # Use average price as the target price
+        # Use min_price as the target - highest weight
         min_price = requirements.get("min_price", 0.0)
-        max_price = requirements.get("max_price", 999999999999999.0)  # Very large number as default
         if min_price is None: min_price = 0.0
-        if max_price is None: max_price = 999999999999999.0
-        price_target = (min_price + max_price) / 2
-        features.append(float(price_target))
+        # Scale price by same high weight factor as in _extract_features
+        features.append(float(min_price) * 1000000.0)
         
-        # Rooms - use average of available rooms if not specified
-        if "rooms" in requirements and requirements["rooms"] is not None:
-            rooms = requirements["rooms"]
-            # Ensure rooms is float
-            rooms = float(rooms)
-            features.append(rooms)
-        else:
-            # If rooms not specified, use a neutral value (e.g., 2.5 which is between 2 and 3)
-            features.append(2.5)
-        
-        # Desired area
-        desired_area = requirements.get("area", 50)  # Use "area" from requirements
-        if desired_area is None:
-            desired_area = 50
-        features.append(float(desired_area))
-        
-        # Floor preference (default 0.5 for middle floors)
-        features.append(0.5)
-        
-        # Binary preferences
-        features.append(1.0 if requirements.get("has_balcony", False) else 0.0)
-        features.append(1.0 if requirements.get("has_parking", False) else 0.0)
-        features.append(1.0 if requirements.get("has_elevator", False) else 0.0)
-        
-        # Property type preference
+        # Property type preference - high weight
         type_map = {"apartment": 0.0, "house": 1.0, "studio": 2.0}
         prop_type = requirements.get("property_type", "apartment")
         if prop_type is None:
             prop_type = "apartment"
-        features.append(float(type_map.get(prop_type, 0.0)))
+        # Scale property type by same high weight factor
+        features.append(float(type_map.get(prop_type, 0.0)) * 10000.0)
         
-        # Renovation preference
+        # Rooms - medium weight
+        if "rooms" in requirements and requirements["rooms"] is not None:
+            rooms = requirements["rooms"]
+            # Ensure rooms is float and scale by same medium weight
+            rooms = float(rooms)
+            features.append(rooms * 1000.0)
+        else:
+            # If rooms not specified, use a neutral value (e.g., 2.5 which is between 2 and 3)
+            features.append(2.5 * 1000.0)
+        
+        # Desired area - lower weight
+        desired_area = requirements.get("area", 50)  # Use "area" from requirements
+        if desired_area is None:
+            desired_area = 50
+        # Scale area by same lower weight (increased to 500.0 to match _extract_features)
+        features.append(float(desired_area) * 500.0)
+        
+        # Floor preference (default 0.5 for middle floors) - low weight
+        features.append(0.5 * 10.0)
+        
+        # Binary preferences - lowest weight
+        features.append((1.0 if requirements.get("has_balcony", False) else 0.0) * 1.0)
+        features.append((1.0 if requirements.get("has_parking", False) else 0.0) * 1.0)
+        features.append((1.0 if requirements.get("has_elevator", False) else 0.0) * 1.0)
+        
+        # Renovation preference - lowest weight
         renovation_map = {"none": 0.0, "cosmetic": 1.0, "euro": 2.0, "designer": 3.0}
         renovation = requirements.get("renovation", "none")
         if renovation is None:
             renovation = "none"
-        features.append(float(renovation_map.get(renovation, 0.0)))
+        features.append(float(renovation_map.get(renovation, 0.0)) * 1.0)
         
-        # Geographic preferences (default 0,0)
+        # Geographic preferences (default 0,0) - lowest weight
         features.append(0.0)
         features.append(0.0)
         
@@ -460,7 +463,10 @@ class PropertyMatcher:
         
         if not ranked:
             print("No ranked candidates")
-            
+            return []
+
+        # Sort by score in descending order (highest score first)
+        ranked.sort(key=lambda x: x["score"], reverse=True)
         return ranked
 
     def _apply_hard_filters(self, requirements):
@@ -651,10 +657,10 @@ class PropertyMatcher:
         return ranked
 
     def _calculate_similarity_score(self, candidate, requirements):
-        """Calculate overall similarity score (0-100)"""
+        """Calculate overall similarity score (0-100) with prioritized features"""
         score = 0
 
-        # Price similarity
+        # 1. Price similarity - highest priority
         min_price = requirements.get("min_price", 0.0)
         max_price = requirements.get("max_price", 999999999999999.0)
         if min_price is None: min_price = 0.0
@@ -664,26 +670,44 @@ class PropertyMatcher:
         if (min_price is not None and max_price is not None and 
             min_price != float('inf') and max_price != float('-inf') and
             min_price <= max_price):
-            price_target = (min_price + max_price) / 2
-            if price_target > 0:  # Avoid division by zero
-                price_diff = abs(candidate["price"] - price_target) / price_target
-                score += 30 * max(0, 1 - price_diff)
+            # Use min_price as the target since user specified minimum
+            price_target = min_price
+            if price_target > 0 and candidate["price"] >= price_target:  # Only score if price is acceptable
+                # Better score for lower prices above minimum
+                price_ratio = candidate["price"] / price_target
+                # Score decreases as price increases above minimum
+                price_score = max(0, 20 * (2 - price_ratio))  # Up to 2x the minimum price gets some score
+                score += price_score
 
-        # Area similarity
-        desired_area = requirements.get("area", 50.0)  # Use "area" from requirements
-        if (desired_area is not None and candidate.get("area") is not None and 
-            desired_area != 0):
-            area_diff = abs(candidate["area"] - desired_area) / desired_area
-            score += 25 * max(0, 1 - area_diff)
-
-        # Property type similarity
+        # 2. Property type similarity - high priority
         req_prop_type = requirements.get("property_type", "apartment")
         candidate_prop_type = candidate.get("property_type")
         if (req_prop_type is not None and candidate_prop_type is not None and 
             candidate_prop_type == req_prop_type):
-            score += 15
+            score += 25  # High score for matching property type
 
-        # Feature similarity (balcony, parking, elevator, renovation)
+        # 3. Rooms - medium priority
+        req_rooms = requirements.get("rooms")
+        if req_rooms is not None:
+            # Exact match gets full score
+            if candidate["rooms"] == req_rooms:
+                score += 20
+            # Close match gets partial score
+            elif abs(candidate["rooms"] - req_rooms) == 1:
+                score += 10
+
+        # 4. Area - lower priority, but closer is better
+        desired_area = requirements.get("area", 50.0)
+        if (desired_area is not None and candidate.get("area") is not None):
+            area_diff = abs(candidate["area"] - desired_area)
+            if area_diff <= 10:  # Within 10 sqm is good
+                score += 15
+            elif area_diff <= 20:  # Within 20 sqm is acceptable
+                score += 10
+            elif area_diff <= 30:  # Within 30 sqm is somewhat acceptable
+                score += 5
+
+        # 5. Feature similarity (balcony, parking, elevator, renovation) - lowest priority
         feature_score = 0
         feature_count = 0
 
@@ -718,7 +742,7 @@ class PropertyMatcher:
         # Calculate feature score if there are features to compare
         if feature_count is not None and feature_count > 0:
             try:
-                score += 30 * (feature_score / feature_count)
+                score += 15 * (feature_score / feature_count)  # Lower weight for amenities
             except (ZeroDivisionError, TypeError) as e:
                 print(f"Error calculating feature score: {e}")
 
