@@ -52,9 +52,15 @@ class PropertyRequest(BaseModel):
 
 class MatchRequirements(BaseModel):
     min_price: Optional[float] = 0.0
-    max_price: Optional[float] = 999_999_999_999_999
-    districts: List[str]
-    rooms: int
+    max_price: Optional[float] = None
+    districts: Optional[List[str]] = None
+    rooms: Optional[int] = None
+    area: Optional[float] = None
+    property_type: Optional[str] = None
+    has_balcony: Optional[bool] = None
+    has_parking: Optional[bool] = None
+    has_elevator: Optional[bool] = None
+    renovation: Optional[str] = None
 
 
 class MatchRequest(BaseModel):

@@ -18,9 +18,23 @@ class PropertyMatcher:
         """Load all properties from database into memory and fit KNN model"""
         connection = self.db.get_connection()
         cursor = connection.cursor()
-        cursor.row_factory = lambda cursor, row: {
-            col[0]: row[idx] for idx, col in enumerate(cursor.description)
-        }
+        
+        # Custom row factory to ensure proper types
+        def dict_factory(cursor, row):
+            d = {}
+            for idx, col in enumerate(cursor.description):
+                key = col[0]
+                value = row[idx]
+                # Ensure rooms is a number
+                if key == "rooms" and value is not None:
+                    try:
+                        value = float(value)
+                    except (ValueError, TypeError):
+                        value = 1.0  # Default value
+                d[key] = value
+            return d
+            
+        cursor.row_factory = dict_factory
         
         cursor.execute("SELECT * FROM properties")
         self.properties = cursor.fetchall()
@@ -30,7 +44,14 @@ class PropertyMatcher:
         
         # Fit KNN model if we have data
         if self.feature_vectors:
-            self.nn_model.fit(self.feature_vectors)
+            try:
+                self.nn_model.fit(self.feature_vectors)
+            except Exception as e:
+                print(f"Error fitting model during load_properties: {e}")
+        else:
+            # Clear the model if no data
+            self.feature_vectors = []
+            self.properties = []
         
         cursor.close()
         connection.close()
@@ -47,78 +68,136 @@ class PropertyMatcher:
         """Extract numerical features from property data for KNN"""
         features = []
         
+        # Debug: Print property data
+        # print(f"Extracting features from: {property_data}")
+        
         # Price (normalized)
-        features.append(property_data["price"])
+        price = property_data["price"]
+        if price is None:
+            price = 0.0
+        features.append(float(price))
         
         # Rooms
-        features.append(property_data["rooms"])
+        rooms = property_data["rooms"]
+        if rooms is None:
+            rooms = 0.0
+        # Ensure rooms is float
+        rooms = float(rooms)
+        features.append(rooms)
         
         # Area
-        features.append(property_data["area"])
+        area = property_data["area"]
+        if area is None:
+            area = 0.0
+        features.append(float(area))
         
         # Floor and total floors ratio
-        if property_data["total_floors"]:
-            features.append(property_data["floor"] / property_data["total_floors"] if property_data["total_floors"] > 0 else 0.5)
+        total_floors = property_data.get("total_floors")
+        floor = property_data.get("floor")
+        if total_floors and total_floors > 0 and floor is not None:
+            ratio = floor / total_floors
+            features.append(float(ratio))
         else:
             features.append(0.5)  # Default middle floor
             
         # Binary features
-        features.append(1 if property_data["has_balcony"] else 0)
-        features.append(1 if property_data["has_parking"] else 0)
-        features.append(1 if property_data["has_elevator"] else 0)
+        features.append(1.0 if property_data.get("has_balcony", False) else 0.0)
+        features.append(1.0 if property_data.get("has_parking", False) else 0.0)
+        features.append(1.0 if property_data.get("has_elevator", False) else 0.0)
         
         # Property type (one-hot encoding: apartment=0, house=1, studio=2)
-        type_map = {"apartment": 0, "house": 1, "studio": 2}
-        features.append(type_map.get(property_data["property_type"], 0))
+        type_map = {"apartment": 0.0, "house": 1.0, "studio": 2.0}
+        prop_type = property_data.get("property_type", "apartment")
+        features.append(float(type_map.get(prop_type, 0.0)))
         
         # Renovation level (none=0, cosmetic=1, euro=2, designer=3)
-        renovation_map = {"none": 0, "cosmetic": 1, "euro": 2, "designer": 3}
-        features.append(renovation_map.get(property_data["renovation"], 0))
+        renovation_map = {"none": 0.0, "cosmetic": 1.0, "euro": 2.0, "designer": 3.0}
+        renovation = property_data.get("renovation", "none")
+        features.append(float(renovation_map.get(renovation, 0.0)))
         
         # Geographic features
-        if property_data["latitude"] and property_data["longitude"]:
-            features.append(property_data["latitude"])
-            features.append(property_data["longitude"])
+        latitude = property_data.get("latitude")
+        longitude = property_data.get("longitude")
+        if latitude is not None and longitude is not None:
+            features.append(float(latitude))
+            features.append(float(longitude))
         else:
-            features.append(0)  # Default value
-            features.append(0)
+            features.append(0.0)  # Default value
+            features.append(0.0)
             
+        # Debug: Check for None or NaN in features
+        import math
+        for i, val in enumerate(features):
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                print(f"Feature {i} is None or NaN: {val}")
+                features[i] = 0.0
+                
         return features
     
     def _extract_requirements_features(self, requirements: Dict[str, Any]) -> List[float]:
         """Extract features from user requirements"""
         features = []
         
-        # Use average price as the target price
-        price_target = (requirements["min_price"] + requirements["max_price"]) / 2
-        features.append(price_target)
+        # Debug: Print requirements
+        # print(f"Extracting features from requirements: {requirements}")
         
-        # Rooms
-        features.append(requirements["rooms"])
+        # Use average price as the target price
+        min_price = requirements.get("min_price", 0.0)
+        max_price = requirements.get("max_price", 999999999999999.0)  # Very large number as default
+        if min_price is None: min_price = 0.0
+        if max_price is None: max_price = 999999999999999.0
+        price_target = (min_price + max_price) / 2
+        features.append(float(price_target))
+        
+        # Rooms - use average of available rooms if not specified
+        if "rooms" in requirements and requirements["rooms"] is not None:
+            rooms = requirements["rooms"]
+            # Ensure rooms is float
+            rooms = float(rooms)
+            features.append(rooms)
+        else:
+            # If rooms not specified, use a neutral value (e.g., 2.5 which is between 2 and 3)
+            features.append(2.5)
         
         # Desired area
-        features.append(requirements.get("desired_area", 50))  # Default 50 if not specified
+        desired_area = requirements.get("area", 50)  # Use "area" from requirements
+        if desired_area is None:
+            desired_area = 50
+        features.append(float(desired_area))
         
         # Floor preference (default 0.5 for middle floors)
         features.append(0.5)
         
         # Binary preferences
-        features.append(1 if requirements.get("has_balcony", False) else 0)
-        features.append(1 if requirements.get("has_parking", False) else 0)
-        features.append(1 if requirements.get("has_elevator", False) else 0)
+        features.append(1.0 if requirements.get("has_balcony", False) else 0.0)
+        features.append(1.0 if requirements.get("has_parking", False) else 0.0)
+        features.append(1.0 if requirements.get("has_elevator", False) else 0.0)
         
         # Property type preference
-        type_map = {"apartment": 0, "house": 1, "studio": 2}
-        features.append(type_map.get(requirements.get("property_type", "apartment"), 0))
+        type_map = {"apartment": 0.0, "house": 1.0, "studio": 2.0}
+        prop_type = requirements.get("property_type", "apartment")
+        if prop_type is None:
+            prop_type = "apartment"
+        features.append(float(type_map.get(prop_type, 0.0)))
         
         # Renovation preference
-        renovation_map = {"none": 0, "cosmetic": 1, "euro": 2, "designer": 3}
-        features.append(renovation_map.get(requirements.get("renovation"), 0))
+        renovation_map = {"none": 0.0, "cosmetic": 1.0, "euro": 2.0, "designer": 3.0}
+        renovation = requirements.get("renovation", "none")
+        if renovation is None:
+            renovation = "none"
+        features.append(float(renovation_map.get(renovation, 0.0)))
         
         # Geographic preferences (default 0,0)
-        features.append(0)
-        features.append(0)
+        features.append(0.0)
+        features.append(0.0)
         
+        # Debug: Check for None or NaN in features
+        import math
+        for i, val in enumerate(features):
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                print(f"Requirement feature {i} is None or NaN: {val}")
+                features[i] = 0.0
+                
         return features
     
     def _find_k_nearest(self, query_features: List[float], k: int) -> List[Tuple[float, Dict[str, Any]]]:
@@ -126,11 +205,43 @@ class PropertyMatcher:
         if not self.feature_vectors:
             return []
             
+        # Debug: Print query features to check for NaN or None
+        import math
+        for i, val in enumerate(query_features):
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                print(f"Query feature {i} is None or NaN: {val}")
+                # Replace None or NaN with 0.0
+                query_features[i] = 0.0
+        
         # Reshape query for sklearn (1 sample, n_features)
         query_array = np.array(query_features).reshape(1, -1)
         
+        # Ensure k is not greater than the number of samples
+        n_samples = len(self.feature_vectors)
+        k_actual = min(k, n_samples)
+        
+        # Debug: Print feature vectors to check for NaN
+        for i, fv in enumerate(self.feature_vectors):
+            for j, val in enumerate(fv):
+                if val is None or (isinstance(val, float) and math.isnan(val)):
+                    print(f"Feature vector {i}, feature {j} is None or NaN: {val}")
+                    # Replace None or NaN with 0.0
+                    self.feature_vectors[i][j] = 0.0
+        
+        # Retrain the model with cleaned feature vectors
+        if self.feature_vectors:
+            try:
+                self.nn_model.fit(self.feature_vectors)
+            except Exception as e:
+                print(f"Error fitting model: {e}")
+                return []
+        
         # Find k nearest neighbors
-        distances, indices = self.nn_model.kneighbors(query_array, n_neighbors=k)
+        try:
+            distances, indices = self.nn_model.kneighbors(query_array, n_neighbors=k_actual)
+        except Exception as e:
+            print(f"Error in kneighbors: {e}")
+            return []
         
         # Convert to list of (distance, property) tuples
         results = []
@@ -150,6 +261,17 @@ class PropertyMatcher:
                 renovation, has_balcony, has_parking, has_elevator, latitude, longitude
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
+
+        # Ensure required fields have default values
+        property_data = property_data.copy()  # Don't modify the original
+        if "price" not in property_data or property_data["price"] is None:
+            property_data["price"] = 0.0
+        if "district" not in property_data or property_data["district"] is None:
+            property_data["district"] = "Unknown"
+        if "rooms" not in property_data or property_data["rooms"] is None:
+            property_data["rooms"] = 1.0
+        if "area" not in property_data or property_data["area"] is None:
+            property_data["area"] = 0.0
 
         cursor.execute(
             query,
@@ -178,6 +300,17 @@ class PropertyMatcher:
         # Add to in-memory list
         property_data["id"] = property_id
         self.properties.append(property_data)
+        
+        # Extract feature vector for the new property
+        feature_vector = self._extract_features(property_data)
+        self.feature_vectors.append(feature_vector)
+        
+        # Retrain the KNN model with all feature vectors
+        if self.feature_vectors:
+            try:
+                self.nn_model.fit(self.feature_vectors)
+            except Exception as e:
+                print(f"Error fitting model after adding property: {e}")
 
         return property_id
 
@@ -206,6 +339,9 @@ class PropertyMatcher:
         - Apply hard filters to refine results
         - Fall back to soft filters if needed
         """
+        # Debug: Print requirements to see all fields
+        print(f"Requirements received: {requirements}")
+        
         # Extract user requirements
         req_features = self._extract_requirements_features(requirements)
         
@@ -215,15 +351,57 @@ class PropertyMatcher:
         
         # Step 2: Apply hard filters to KNN results
         filtered = []
-        min_price = requirements["min_price"]
-        max_price = requirements["max_price"]
-        districts = requirements["districts"]
-        rooms = requirements["rooms"]
         
-        for prop in candidates:
-            price_ok = min_price <= prop["price"] <= (max_price if max_price != float('inf') else 999999999)
-            district_ok = prop["district"] in districts
-            rooms_ok = prop["rooms"] == rooms
+        # Handle min_price and max_price with defaults
+        min_price = requirements.get("min_price", 0.0)
+        if min_price is None:
+            min_price = 0.0
+        max_price = requirements.get("max_price", 999999999999999.0)  # Very large number as default
+        if max_price is None:
+            max_price = 999999999999999.0
+        
+        # Convert districts to lowercase for case-insensitive comparison, if districts are specified
+        target_districts = None
+        if "districts" in requirements and requirements["districts"]:
+            target_districts = [d.lower() for d in requirements["districts"]]
+        
+        for i, prop in enumerate(candidates):
+            print(f"Checking candidate {i}: prop['rooms'] = {prop['rooms']} (type: {type(prop['rooms'])})")
+            
+            # Price filter
+            price_ok = min_price <= prop["price"] <= max_price
+            
+            # Check district condition only if districts are specified
+            district_ok = True
+            if target_districts is not None:
+                district_ok = prop["district"].lower() in target_districts
+            
+            # Check rooms condition only if rooms is specified and not None
+            rooms_ok = True
+            if "rooms" in requirements and requirements["rooms"] is not None:
+                # Debug: Check types and values
+                prop_rooms = prop["rooms"]
+                req_rooms = requirements["rooms"]
+                print(f"Comparing rooms: prop_rooms={prop_rooms} (type: {type(prop_rooms)}), req_rooms={req_rooms} (type: {type(req_rooms)})")
+                
+                # Handle None values in property
+                if prop_rooms is None:
+                    prop_rooms = 0
+                
+                # Convert both to float for comparison
+                try:
+                    prop_rooms = float(prop_rooms)
+                    req_rooms = float(req_rooms)
+                    rooms_ok = prop_rooms == req_rooms
+                except (ValueError, TypeError) as e:
+                    print(f"Error converting rooms to float: {e}")
+                    rooms_ok = False
+                
+                print(f"Rooms comparison result: {rooms_ok}")
+            # If rooms is in requirements but is None, we don't filter by rooms (treat as unspecified)
+            elif "rooms" in requirements and requirements["rooms"] is None:
+                print("Rooms is None in requirements, not filtering by rooms")
+                rooms_ok = True
             
             if price_ok and district_ok and rooms_ok:
                 filtered.append(prop)
@@ -233,108 +411,227 @@ class PropertyMatcher:
             candidates = filtered[:k]
         else:
             # Fall back: use soft filters and re-rank by similarity
-            candidates = self._apply_soft_filters(requirements)
-            if not candidates:
+            try:
+                candidates = self._apply_soft_filters(requirements)
+                if not candidates:
+                    print("No candidates found in soft filters")
+                    return []
+                
+                # Re-rank by similarity (same metric as KNN)
+                req_features = self._extract_requirements_features(requirements)
+                candidate_distances = []
+                for i, candidate in enumerate(candidates):
+                    try:
+                        candidate_features = self._extract_features(candidate)
+                        # Debug: Check feature vectors
+                        print(f"Candidate {i} features: {candidate_features}")
+                        print(f"Req features: {req_features}")
+                        
+                        # Calculate distance
+                        distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(req_features, candidate_features)))
+                        candidate_distances.append((distance, candidate))
+                    except Exception as e:
+                        print(f"Error calculating distance for candidate {i}: {e}")
+                        continue
+                
+                if not candidate_distances:
+                    print("No valid candidate distances calculated")
+                    return []
+                    
+                candidate_distances.sort(key=lambda x: x[0])
+                candidates = [prop for dist, prop in candidate_distances[:k]]
+            except Exception as e:
+                print(f"Error in soft filters or re-ranking: {e}")
                 return []
-            
-            # Re-rank by similarity (same metric as KNN)
-            req_features = self._extract_requirements_features(requirements)
-            candidate_distances = []
-            for candidate in candidates:
-                candidate_features = self._extract_features(candidate)
-                distance = math.sqrt(sum((a - b) ** 2 for a, b in zip(req_features, candidate_features)))
-                candidate_distances.append((distance, candidate))
-            
-            candidate_distances.sort(key=lambda x: x[0])
-            candidates = [prop for dist, prop in candidate_distances[:k]]
         
         # Final ranking with scores
         ranked = []
-        for candidate in candidates:
-            score = self._calculate_similarity_score(candidate, requirements)
-            ranked.append({
-                "property": candidate,
-                "score": score,
-                "match_details": self._get_match_details(candidate, requirements),
-            })
+        for i, candidate in enumerate(candidates):
+            try:
+                score = self._calculate_similarity_score(candidate, requirements)
+                ranked.append({
+                    "property": candidate,
+                    "score": score,
+                    "match_details": self._get_match_details(candidate, requirements),
+                })
+            except Exception as e:
+                print(f"Error calculating score for candidate {i}: {e}")
+                continue
         
+        if not ranked:
+            print("No ranked candidates")
+            
         return ranked
 
     def _apply_hard_filters(self, requirements):
         """Apply must-have criteria"""
-        connection = self.db.get_connection()
-        cursor = connection.cursor()
-        # Configure row factory to return dicts
-        cursor.row_factory = lambda cursor, row: {
-            col[0]: row[idx] for idx, col in enumerate(cursor.description)
-        }
+        try:
+            connection = self.db.get_connection()
+            cursor = connection.cursor()
+            
+            # Custom row factory to ensure proper types
+            def dict_factory(cursor, row):
+                d = {}
+                for idx, col in enumerate(cursor.description):
+                    key = col[0]
+                    value = row[idx]
+                    # Ensure rooms is a number
+                    if key == "rooms" and value is not None:
+                        try:
+                            value = float(value)
+                        except (ValueError, TypeError):
+                            value = 1.0  # Default value
+                    d[key] = value
+                return d
+                
+            cursor.row_factory = dict_factory
 
-        # Handle infinite max_price
-        max_price = requirements["max_price"]
+            # Handle max_price with default
+            max_price = requirements.get("max_price", 999999999999999.0)
+            if max_price is None:
+                max_price = 999999999999999.0
 
-        placeholders = ",".join(["?"] * len(requirements["districts"]))
-        query = f"""
-            SELECT * FROM properties 
-            WHERE price BETWEEN ? AND ? 
-            AND district IN ({placeholders})
-            AND rooms = ?
-        """
+            # Build query based on whether rooms is specified and not None
+            if "rooms" in requirements and requirements["rooms"] is not None:
+                query = """
+                    SELECT * FROM properties 
+                    WHERE price BETWEEN ? AND ? 
+                    AND rooms = ?
+                """
+                params = [
+                    requirements.get("min_price", 0.0),
+                    max_price,
+                    requirements["rooms"],
+                ]
+            else:
+                query = """
+                    SELECT * FROM properties 
+                    WHERE price BETWEEN ? AND ?
+                """
+                params = [
+                    requirements.get("min_price", 0.0),
+                    max_price,
+                ]
 
-        params = [
-            requirements["min_price"],
-            max_price,
-            *requirements["districts"],
-            requirements["rooms"],
-        ]
+            print(f"Executing hard filter query: {query}")
+            print(f"With params: {params}")
+            
+            cursor.execute(query, params)
+            all_properties = cursor.fetchall()
+            
+            print(f"Found {len(all_properties)} properties in hard filter")
 
-        cursor.execute(query, params)
-        results = cursor.fetchall()
+            # Filter by district in Python for proper Cyrillic case-insensitive matching, if districts are specified
+            results = []
+            if "districts" in requirements and requirements["districts"]:
+                target_districts = [d.lower() for d in requirements["districts"]]
+                for prop in all_properties:
+                    if prop["district"].lower() in target_districts:
+                        results.append(prop)
+            else:
+                # If no districts specified, include all properties
+                results = all_properties
 
-        cursor.close()
-        connection.close()
-
-        return results
+            cursor.close()
+            connection.close()
+            
+            print(f"Returning {len(results)} results from hard filters")
+            
+            return results
+        except Exception as e:
+            print(f"Error in _apply_hard_filters: {e}")
+            return []
 
     def _apply_soft_filters(self, requirements):
         """Apply relaxed criteria when hard filters return few results"""
-        connection = self.db.get_connection()
-        cursor = connection.cursor()
-        cursor.row_factory = lambda cursor, row: {
-            col[0]: row[idx] for idx, col in enumerate(cursor.description)
-        }
+        try:
+            connection = self.db.get_connection()
+            cursor = connection.cursor()
+            
+            # Custom row factory to ensure proper types
+            def dict_factory(cursor, row):
+                d = {}
+                for idx, col in enumerate(cursor.description):
+                    key = col[0]
+                    value = row[idx]
+                    # Ensure rooms is a number
+                    if key == "rooms" and value is not None:
+                        try:
+                            value = float(value)
+                        except (ValueError, TypeError):
+                            value = 1.0  # Default value
+                    d[key] = value
+                return d
+                
+            cursor.row_factory = dict_factory
 
-        # Handle infinite max_price
-        max_price = requirements["max_price"]
-        if max_price == float('inf'):
-            cap_max_price = 999999999
-        else:
-            cap_max_price = max_price * 1.1
+            # Handle max_price with default
+            max_price = requirements.get("max_price", 999999999999999.0)
+            if max_price is None:
+                max_price = 999999999999999.0
+            if max_price == float('inf'):
+                cap_max_price = 999999999
+            else:
+                cap_max_price = max_price * 1.1
 
-        min_price = requirements["min_price"] * 0.9
+            # Handle min_price
+            min_price = requirements.get("min_price", 0.0)
+            if min_price is None:
+                min_price = 0.0
+            min_price = min_price * 0.9
 
-        placeholders = ",".join(["?"] * len(requirements["districts"]))
-        query = f"""
-            SELECT * FROM properties 
-            WHERE price BETWEEN ? AND ? 
-            AND district IN ({placeholders})
-            AND rooms BETWEEN ? AND ?
-        """
+            # Build query based on whether rooms is specified and not None
+            if "rooms" in requirements and requirements["rooms"] is not None:
+                query = """
+                    SELECT * FROM properties 
+                    WHERE price BETWEEN ? AND ? 
+                    AND rooms BETWEEN ? AND ?
+                """
+                rooms_val = requirements["rooms"]
+                params = [
+                    min_price,
+                    cap_max_price,
+                    max(1, rooms_val - 1),
+                    rooms_val + 1,
+                ]
+            else:
+                query = """
+                    SELECT * FROM properties 
+                    WHERE price BETWEEN ? AND ?
+                """
+                params = [
+                    min_price,
+                    cap_max_price,
+                ]
 
-        params = [
-            min_price,
-            cap_max_price,
-            *requirements["districts"],
-            max(1, requirements["rooms"] - 1),
-            requirements["rooms"] + 1,
-        ]
+            print(f"Executing soft filter query: {query}")
+            print(f"With params: {params}")
+            
+            cursor.execute(query, params)
+            all_properties = cursor.fetchall()
+            
+            print(f"Found {len(all_properties)} properties in soft filter")
 
-        cursor.execute(query, params)
-        results = cursor.fetchall()
+            # Filter by district in Python for proper Cyrillic case-insensitive matching, if districts are specified
+            results = []
+            if "districts" in requirements and requirements["districts"]:
+                target_districts = [d.lower() for d in requirements["districts"]]
+                for prop in all_properties:
+                    if prop["district"].lower() in target_districts:
+                        results.append(prop)
+            else:
+                # If no districts specified, include all properties
+                results = all_properties
 
-        cursor.close()
-        connection.close()
-
-        return results
+            cursor.close()
+            connection.close()
+            
+            print(f"Returning {len(results)} results from soft filters")
+            
+            return results
+        except Exception as e:
+            print(f"Error in _apply_soft_filters: {e}")
+            return []
 
     def _rank_candidates(self, candidates, requirements):
         """Rank candidates by similarity score"""
@@ -357,65 +654,105 @@ class PropertyMatcher:
         """Calculate overall similarity score (0-100)"""
         score = 0
 
-        price_target = (requirements["min_price"] + requirements["max_price"]) / 2
-        price_diff = abs(candidate["price"] - price_target) / price_target
-        score += 30 * max(0, 1 - price_diff)
+        # Price similarity
+        min_price = requirements.get("min_price", 0.0)
+        max_price = requirements.get("max_price", 999999999999999.0)
+        if min_price is None: min_price = 0.0
+        if max_price is None: max_price = 999999999999999.0
+        
+        # Only calculate price similarity if we have valid price range
+        if (min_price is not None and max_price is not None and 
+            min_price != float('inf') and max_price != float('-inf') and
+            min_price <= max_price):
+            price_target = (min_price + max_price) / 2
+            if price_target > 0:  # Avoid division by zero
+                price_diff = abs(candidate["price"] - price_target) / price_target
+                score += 30 * max(0, 1 - price_diff)
 
-        if "desired_area" in requirements:
-            area_diff = (
-                abs(candidate["area"] - requirements["desired_area"])
-                / requirements["desired_area"]
-            )
+        # Area similarity
+        desired_area = requirements.get("area", 50.0)  # Use "area" from requirements
+        if (desired_area is not None and candidate.get("area") is not None and 
+            desired_area != 0):
+            area_diff = abs(candidate["area"] - desired_area) / desired_area
             score += 25 * max(0, 1 - area_diff)
 
-        if candidate.get("property_type") == requirements.get("property_type"):
+        # Property type similarity
+        req_prop_type = requirements.get("property_type", "apartment")
+        candidate_prop_type = candidate.get("property_type")
+        if (req_prop_type is not None and candidate_prop_type is not None and 
+            candidate_prop_type == req_prop_type):
             score += 15
 
+        # Feature similarity (balcony, parking, elevator, renovation)
         feature_score = 0
         feature_count = 0
 
-        if requirements.get("has_balcony") and candidate.get("has_balcony"):
-            feature_score += 1
-        if requirements.get("has_parking") and candidate.get("has_parking"):
-            feature_score += 1
-        if requirements.get("has_elevator") and candidate.get("has_elevator"):
-            feature_score += 1
-        if requirements.get("renovation") and candidate.get(
-            "renovation"
-        ) == requirements.get("renovation"):
-            feature_score += 1
+        # Check balcony
+        has_balcony_req = requirements.get("has_balcony")
+        if has_balcony_req is not None:
+            if has_balcony_req and candidate.get("has_balcony"):
+                feature_score += 1
+            feature_count += 1
 
-        feature_count = sum(
-            [
-                requirements.get("has_balcony", False),
-                requirements.get("has_parking", False),
-                requirements.get("has_elevator", False),
-                bool(requirements.get("renovation")),
-            ]
-        )
+        # Check parking
+        has_parking_req = requirements.get("has_parking")
+        if has_parking_req is not None:
+            if has_parking_req and candidate.get("has_parking"):
+                feature_score += 1
+            feature_count += 1
 
-        if feature_count > 0:
-            score += 30 * (feature_score / feature_count)
+        # Check elevator
+        has_elevator_req = requirements.get("has_elevator")
+        if has_elevator_req is not None:
+            if has_elevator_req and candidate.get("has_elevator"):
+                feature_score += 1
+            feature_count += 1
 
-        return min(100, score)
+        # Check renovation
+        renovation_req = requirements.get("renovation")
+        if renovation_req is not None:
+            if candidate.get("renovation") == renovation_req:
+                feature_score += 1
+            feature_count += 1
+
+        # Calculate feature score if there are features to compare
+        if feature_count is not None and feature_count > 0:
+            try:
+                score += 30 * (feature_score / feature_count)
+            except (ZeroDivisionError, TypeError) as e:
+                print(f"Error calculating feature score: {e}")
+
+        # Ensure score is a valid number
+        if not isinstance(score, (int, float)) or score is None:
+            score = 0
+            
+        return min(100, max(0, score))  # Ensure score is between 0 and 100
 
     def _get_match_details(self, candidate, requirements):
         """Generate human-readable match details"""
         details = []
 
-        if candidate["price"] < requirements["min_price"]:
-            details.append(
-                f"Цена ниже запрошенной на {requirements['min_price'] - candidate['price']:,.0f} руб"
-            )
-        elif candidate["price"] > requirements["max_price"]:
-            details.append(
-                f"Цена выше запрошенной на {candidate['price'] - requirements['max_price']:,.0f} руб"
-            )
-        else:
-            details.append("Цена в запрошенном диапазоне")
+        # Price details
+        min_price = requirements.get("min_price")
+        max_price = requirements.get("max_price")
+        if min_price is not None and max_price is not None:
+            if candidate["price"] < min_price:
+                diff = min_price - candidate['price']
+                details.append(
+                    f"Цена ниже запрошенной на {diff:,.0f} руб"
+                )
+            elif candidate["price"] > max_price:
+                diff = candidate['price'] - max_price
+                details.append(
+                    f"Цена выше запрошенной на {diff:,.0f} руб"
+                )
+            else:
+                details.append("Цена в запрошенном диапазоне")
 
-        if "desired_area" in requirements:
-            area_diff = candidate["area"] - requirements["desired_area"]
+        # Area details
+        desired_area = requirements.get("area")
+        if desired_area is not None:
+            area_diff = candidate["area"] - desired_area
             if abs(area_diff) > 5:
                 details.append(
                     f"Площадь {'больше' if area_diff > 0 else 'меньше'} на {abs(area_diff):.0f} м²"
